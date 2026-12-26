@@ -9,6 +9,8 @@ The default build is CEF 150.0.22 (`c1a097e`), the commit Nyxt compiles against.
 `CefBrowserView::SetCornerRadius`, `CefBrowserView::SetBackgroundBlur`,
 `CefBrowserView::SetSafeAreaInsets`, `CefPanel::ClearLayout`, and
 `CefPanel::SetViewportCutout` before the release archive is compiled.
+`cef_capture_visible_viewport` copies just the visible page inside those
+insets as WebP, without resizing the view.
 `patches/document-preview.patch` adds `CefBrowserHost::CaptureDocumentPreview`,
 which paints a whole-document lossy WebP without resizing the live view.
 
