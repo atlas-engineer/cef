@@ -40,23 +40,112 @@ index 1831ac202..f1232849a 100644
  };
  
 diff --git a/libcef/browser/browser_host_base.cc b/libcef/browser/browser_host_base.cc
-index c9f84e503..c241e5cc4 100644
 --- a/libcef/browser/browser_host_base.cc
 +++ b/libcef/browser/browser_host_base.cc
-@@ -4,7 +4,9 @@
+@@ -4,7 +4,13 @@
  
  #include "cef/libcef/browser/browser_host_base.h"
  
++#include "cef/include/internal/cef_export.h"
++#include "mojo/public/cpp/bindings/associated_receiver.h"
++#include "third_party/blink/public/mojom/frame/frame.mojom.h"
++
 +#include <optional>
  #include <tuple>
 +#include <vector>
  
  #include "base/logging.h"
  #include "cef/libcef/browser/browser_guest_util.h"
-@@ -976,6 +978,49 @@ cef_runtime_style_t CefBrowserHostBase::GetRuntimeStyle() {
+@@ -976,6 +982,140 @@
    return IsAlloyStyle() ? CEF_RUNTIME_STYLE_ALLOY : CEF_RUNTIME_STYLE_CHROME;
  }
  
++using DocumentPreviewBandFn = void (*)(int width,
++                                       int height,
++                                       int y,
++                                       const void* rgba,
++                                       size_t size,
++                                       void* user);
++
++namespace {
++
++// Lives until the preview reply. Associated delivery keeps the last band
++// ahead of that reply.
++class DocumentPreviewBands : public blink::mojom::DocumentPreviewClient {
++ public:
++  DocumentPreviewBands(DocumentPreviewBandFn band, void* user)
++      : band_(band), user_(user) {}
++
++  mojo::PendingAssociatedRemote<blink::mojom::DocumentPreviewClient>
++  BindRemote() {
++    mojo::PendingAssociatedRemote<blink::mojom::DocumentPreviewClient> remote;
++    receiver_.Bind(remote.InitWithNewEndpointAndPassReceiver());
++    return remote;
++  }
++
++  void OnBand(int32_t width,
++              int32_t height,
++              int32_t y,
++              const std::vector<uint8_t>& rgba) override {
++    if (!band_ || width <= 0 || height <= 0 || y < 0 || rgba.empty()) {
++      return;
++    }
++    const size_t row_bytes = static_cast<size_t>(width) * 4;
++    if (row_bytes == 0 || rgba.size() % row_bytes != 0) {
++      return;
++    }
++    band_(width, height, y, rgba.data(), rgba.size(), user_);
++  }
++
++ private:
++  mojo::AssociatedReceiver<blink::mojom::DocumentPreviewClient> receiver_{this};
++  DocumentPreviewBandFn band_;
++  void* user_;
++};
++
++void StartDocumentPreview(CefBrowserHostBase* host,
++                          int max_width,
++                          int max_height,
++                          int quality,
++                          DocumentPreviewBandFn band,
++                          void* band_user,
++                          CefDocumentPreviewCallback callback,
++                          void* done_user) {
++  auto* bands = band ? new DocumentPreviewBands(band, band_user) : nullptr;
++  auto* web_contents = host->GetWebContents();
++  content::RenderFrameHostImpl* frame = nullptr;
++  if (web_contents) {
++    frame = static_cast<content::RenderFrameHostImpl*>(
++        web_contents->GetPrimaryMainFrame());
++  }
++  blink::mojom::LocalMainFrame* main =
++      frame ? frame->GetAssociatedLocalMainFrame() : nullptr;
++  if (!main) {
++    delete bands;
++    callback(nullptr, 0, done_user);
++    return;
++  }
++  mojo::PendingAssociatedRemote<blink::mojom::DocumentPreviewClient> client;
++  if (bands) {
++    client = bands->BindRemote();
++  }
++  main->CaptureDocumentPreview(
++      max_width, max_height, quality, std::move(client),
++      base::BindOnce(
++          [](DocumentPreviewBands* bands, CefDocumentPreviewCallback callback,
++             void* done_user, const std::optional<std::vector<uint8_t>>& webp) {
++            if (!webp || webp->empty()) {
++              callback(nullptr, 0, done_user);
++            } else {
++              callback(webp->data(), webp->size(), done_user);
++            }
++            delete bands;
++          },
++          bands, callback, done_user));
++}
++
++}  // namespace
++
 +void CefBrowserHostBase::CaptureDocumentPreview(
 +    int max_width,
 +    int max_height,
@@ -73,31 +162,36 @@ index c9f84e503..c241e5cc4 100644
 +                                 user));
 +    return;
 +  }
++  StartDocumentPreview(this, max_width, max_height, quality, nullptr, nullptr,
++                       callback, user);
++}
 +
-+  auto* web_contents = GetWebContents();
-+  content::RenderFrameHostImpl* frame = nullptr;
-+  if (web_contents) {
-+    frame = static_cast<content::RenderFrameHostImpl*>(
-+        web_contents->GetPrimaryMainFrame());
++extern "C" CEF_EXPORT void cef_capture_document_preview_bands(
++    int browser_id,
++    int max_width,
++    int max_height,
++    int quality,
++    DocumentPreviewBandFn band,
++    void* band_user,
++    CefDocumentPreviewCallback callback,
++    void* user) {
++  if (!callback) {
++    return;
 +  }
-+  blink::mojom::LocalMainFrame* main =
-+      frame ? frame->GetAssociatedLocalMainFrame() : nullptr;
-+  if (!main) {
++  if (!CEF_CURRENTLY_ON_UIT()) {
++    CEF_POST_TASK(CEF_UIT,
++                  base::BindOnce(&cef_capture_document_preview_bands, browser_id,
++                                 max_width, max_height, quality, band, band_user,
++                                 callback, user));
++    return;
++  }
++  auto browser = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  if (!browser) {
 +    callback(nullptr, 0, user);
 +    return;
 +  }
-+  main->CaptureDocumentPreview(
-+      max_width, max_height, quality,
-+      base::BindOnce(
-+          [](CefDocumentPreviewCallback callback, void* user,
-+             const std::optional<std::vector<uint8_t>>& jpeg) {
-+            if (!jpeg || jpeg->empty()) {
-+              callback(nullptr, 0, user);
-+              return;
-+            }
-+            callback(jpeg->data(), jpeg->size(), user);
-+          },
-+          callback, user));
++  StartDocumentPreview(browser.get(), max_width, max_height, quality, band,
++                       band_user, callback, user);
 +}
 +
  void CefBrowserHostBase::SetAxViewportCollapse(bool enabled) {
@@ -135,15 +229,27 @@ index 78673dcd3..1715c26ef 100644
  ]
 diff --git a/patch/patches/blink_document_preview.patch b/patch/patches/blink_document_preview.patch
 new file mode 100644
-index 000000000..96030c088
+index 000000000..111111111
 --- /dev/null
 +++ b/patch/patches/blink_document_preview.patch
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,441 @@
 +diff --git third_party/blink/public/mojom/frame/frame.mojom third_party/blink/public/mojom/frame/frame.mojom
-+index 03a9c1962498bffa6482276a95c3ea16fe01d5c1..3f67d4412a87e0f5139192cb2c628b18c68e1057 100644
 +--- third_party/blink/public/mojom/frame/frame.mojom
 ++++ third_party/blink/public/mojom/frame/frame.mojom
-+@@ -1321,6 +1321,14 @@ interface LocalMainFrame {
++@@ -1300,6 +1300,12 @@
++   PerformFullContentSpellCheck();
++ };
++ 
+++// Opaque, tightly packed RGBA rows in the scaled document. Associated with
+++// LocalMainFrame so the last band precedes the completed WebP.
+++interface DocumentPreviewClient {
+++  OnBand(int32 width, int32 height, int32 y, array<uint8> rgba);
+++};
+++
++ // Implemented in Blink, this interface defines main-frame-specific methods that
++ // will be invoked from the browser process (e.g. content::WebContentsImpl).
++ //
++@@ -1321,6 +1327,15 @@
 +   // Get width and height of the whole page content from the main frame.
 +   GetFullPageSize() => (gfx.mojom.Size full_page_size);
 + 
@@ -152,17 +258,17 @@ index 000000000..96030c088
 ++  // message loop so input can run. The widget is not resized. The bitmap is
 ++  // scaled to fit max_width and max_height; zero uses the document size.
 ++  // quality is 1..100. webp is null when capture fails.
-++  CaptureDocumentPreview(int32 max_width, int32 max_height, int32 quality)
+++  CaptureDocumentPreview(int32 max_width, int32 max_height, int32 quality,
+++                         pending_associated_remote<DocumentPreviewClient>? client)
 ++      => (array<uint8>? webp);
 ++
 +   // Tells the renderer to focus the first (last if reverse is true) focusable
 +   // node.
 +   SetInitialFocus(bool reverse);
 +diff --git third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
-+index 01aa34662bb5a46c8ad1344ae10540d65187409d..1bf977f5c87efbb09a14dbabe336b93fe37749ba 100644
 +--- third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
 ++++ third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
-+@@ -4,6 +4,10 @@
++@@ -4,6 +4,12 @@
 + 
 + #include "third_party/blink/renderer/core/frame/local_frame_mojo_handler.h"
 + 
@@ -170,15 +276,16 @@ index 000000000..96030c088
 ++#include <cmath>
 ++#include <optional>
 ++
+++#include "third_party/blink/renderer/platform/mojo/heap_mojo_associated_remote.h"
+++
 + #include "base/metrics/histogram_functions.h"
 + #include "base/numerics/safe_conversions.h"
 + #include "base/time/time.h"
-+@@ -27,7 +31,27 @@
++@@ -27,7 +33,26 @@
 + #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 + #include "third_party/blink/public/platform/interface_registry.h"
 + #include "third_party/blink/public/platform/platform.h"
 ++#include "cc/paint/paint_recorder.h"
-++#include "components/paint_preview/common/paint_preview_tracker.h"
 ++#include "third_party/blink/renderer/core/frame/local_frame_view.h"
 ++#include "third_party/blink/renderer/core/paint/paint_flags.h"
 ++#include "third_party/blink/renderer/platform/graphics/paint/cull_rect.h"
@@ -201,7 +308,7 @@ index 000000000..96030c088
 + #include "third_party/blink/public/web/web_local_frame_client.h"
 + #include "third_party/blink/public/web/web_plugin.h"
 + #include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
-+@@ -1303,6 +1317,306 @@ void LocalFrameMojoHandler::GetFullPageSize(
++@@ -1303,6 +1328,348 @@
 +       gfx::Size(css_full_page_size.width(), css_full_page_size.height()));
 + }
 + 
@@ -209,6 +316,7 @@ index 000000000..96030c088
 ++ public:
 ++  DocumentPreviewJob(
 ++      LocalFrame* frame,
+++      mojo::PendingAssociatedRemote<mojom::blink::DocumentPreviewClient> client,
 ++      mojom::blink::LocalMainFrame::CaptureDocumentPreviewCallback callback,
 ++      int origin_x,
 ++      int origin_y,
@@ -217,16 +325,25 @@ index 000000000..96030c088
 ++      double scale,
 ++      int quality)
 ++      : frame_(frame),
+++        document_(frame->GetDocument()),
+++        client_(frame->DomWindow()),
 ++        callback_(std::move(callback)),
 ++        origin_x_(origin_x),
 ++        origin_y_(origin_y),
 ++        source_width_(source_width),
 ++        source_height_(source_height),
 ++        scale_(scale),
-++        quality_(quality) {}
+++        quality_(quality) {
+++    if (client) {
+++      client_.Bind(std::move(client),
+++                   frame->GetTaskRunner(TaskType::kInternalDefault));
+++    }
+++  }
 ++
 ++  void Trace(Visitor* visitor) const {
 ++    visitor->Trace(frame_);
+++    visitor->Trace(document_);
+++    visitor->Trace(client_);
 ++    visitor->Trace(locks_);
 ++    visitor->Trace(elements_);
 ++  }
@@ -289,7 +406,8 @@ index 000000000..96030c088
 ++  bool PaintBand() {
 ++    if (!callback_)
 ++      return false;
-++    if (!frame_ || !frame_->GetDocument() || !frame_->View()) {
+++    if (!frame_ || !document_ || frame_->GetDocument() != document_ ||
+++        !frame_->View() || (client_ && !client_.is_connected())) {
 ++      Fail();
 ++      return false;
 ++    }
@@ -386,6 +504,9 @@ index 000000000..96030c088
 ++      settings->SetMainFrameClipsContent(saved_clips);
 ++    view->UpdateAllLifecyclePhasesExceptPaint(DocumentUpdateReason::kUnknown);
 ++
+++    if (client_) {
+++      SendBand(cull);
+++    }
 ++    y_ = next_y;
 ++    ++bands_;
 ++    if (y_ >= source_height_ && index_ >= locks_.size()) {
@@ -411,6 +532,27 @@ index 000000000..96030c088
 ++    std::move(callback_).Run(std::nullopt);
 ++  }
 ++
+++  void SendBand(const gfx::Rect& cull) {
+++    // A display-locked element can move on layout. Send the rows actually
+++    // painted, not the estimated position used to choose the next lock.
+++    auto row = [this](int y) {
+++      return std::clamp(static_cast<int>(std::lround((y - origin_y_) * scale_)),
+++                        0, bitmap_.height());
+++    };
+++    const int top = last_band_row_;
+++    const int bottom = row(cull.bottom());
+++    const int rows = bottom - top;
+++    if (rows <= 0)
+++      return;
+++    last_band_row_ = bottom;
+++    auto info = SkImageInfo::Make(bitmap_.width(), rows, kRGBA_8888_SkColorType,
+++                                  kUnpremul_SkAlphaType);
+++    Vector<uint8_t> rgba(info.computeMinByteSize());
+++    if (bitmap_.readPixels(info, rgba.data(), info.minRowBytes(), 0, top)) {
+++      client_->OnBand(bitmap_.width(), bitmap_.height(), top, rgba);
+++    }
+++  }
+++
 ++  void Finish() {
 ++    if (!callback_)
 ++      return;
@@ -420,8 +562,11 @@ index 000000000..96030c088
 ++    options.fQuality = static_cast<float>(quality_);
 ++    sk_sp<SkData> encoded = SkWebpEncoder::Encode(nullptr, image.get(), options);
 ++    if (!encoded || encoded->size() < 12) {
-++      Fail();
+++      std::move(callback_).Run(std::nullopt);
 ++      return;
+++    }
+++    if (client_ && last_band_row_ < bitmap_.height()) {
+++      SendBand(gfx::Rect(origin_x_, origin_y_ + source_height_, source_width_, 1));
 ++    }
 ++    Vector<uint8_t> bytes;
 ++    bytes.Append(static_cast<const uint8_t*>(encoded->data()), encoded->size());
@@ -429,6 +574,8 @@ index 000000000..96030c088
 ++  }
 ++
 ++  WeakMember<LocalFrame> frame_;
+++  WeakMember<Document> document_;
+++  HeapMojoAssociatedRemote<mojom::blink::DocumentPreviewClient> client_;
 ++  mojom::blink::LocalMainFrame::CaptureDocumentPreviewCallback callback_;
 ++  HeapVector<Member<DisplayLockContext>> locks_;
 ++  HeapVector<Member<Element>> elements_;
@@ -444,12 +591,14 @@ index 000000000..96030c088
 ++  int quality_;
 ++  int y_ = 0;
 ++  int bands_ = 0;
+++  int last_band_row_ = 0;
 ++};
 ++
 ++void LocalFrameMojoHandler::CaptureDocumentPreview(
 ++    int32_t max_width,
 ++    int32_t max_height,
 ++    int32_t quality,
+++    mojo::PendingAssociatedRemote<mojom::blink::DocumentPreviewClient> client,
 ++    mojom::blink::LocalMainFrame::CaptureDocumentPreviewCallback callback) {
 ++  auto fail = [&callback]() { std::move(callback).Run(std::nullopt); };
 ++  if (!frame_) {
@@ -500,8 +649,8 @@ index 000000000..96030c088
 ++  }
 ++
 ++  auto* job = MakeGarbageCollected<DocumentPreviewJob>(
-++      frame_.Get(), std::move(callback), origin_x, origin_y, source_width,
-++      source_height, scale, quality);
+++      frame_.Get(), std::move(client), std::move(callback), origin_x, origin_y,
+++      source_width, source_height, scale, quality);
 ++  job->Start();
 ++}
 ++
@@ -509,10 +658,9 @@ index 000000000..96030c088
 +     const gfx::Point& location,
 +     mojom::blink::PluginActionType action) {
 +diff --git third_party/blink/renderer/core/frame/local_frame_mojo_handler.h third_party/blink/renderer/core/frame/local_frame_mojo_handler.h
-+index 77567fc04bf7b109ff64f6730dd950ea14144201..5108cc074899dfd1d2774ab8c337a5683bd0a287 100644
 +--- third_party/blink/renderer/core/frame/local_frame_mojo_handler.h
 ++++ third_party/blink/renderer/core/frame/local_frame_mojo_handler.h
-+@@ -259,6 +259,12 @@ class LocalFrameMojoHandler
++@@ -259,6 +259,13 @@
 +       mojom::blink::LocalMainFrame::ClosePageCallback callback) override;
 +   void GetFullPageSize(
 +       mojom::blink::LocalMainFrame::GetFullPageSizeCallback callback) override;
@@ -520,6 +668,7 @@ index 000000000..96030c088
 ++      int32_t max_width,
 ++      int32_t max_height,
 ++      int32_t quality,
+++      mojo::PendingAssociatedRemote<mojom::blink::DocumentPreviewClient> client,
 ++      mojom::blink::LocalMainFrame::CaptureDocumentPreviewCallback callback)
 ++      override;
 +   void PluginActionAt(const gfx::Point& location,
