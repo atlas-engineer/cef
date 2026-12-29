@@ -45,11 +45,19 @@ if ! patch -d "$build_dir/chromium/src/cef" -p1 --forward --batch \
   < "$root/patches/floating-overlays.patch"; then
   grep -q SetViewportCutout \
     "$build_dir/chromium/src/cef/include/views/cef_panel.h"
+  grep -q cef_viewport_capture.h \
+    "$build_dir/chromium/src/cef/cef_paths2.gypi"
+  grep -q cef_capture_visible_viewport \
+    "$build_dir/chromium/src/cef/libcef/browser/views/browser_view_impl.cc"
 fi
 if ! patch -d "$build_dir/chromium/src/cef" -p1 --forward --batch \
   < "$root/patches/document-preview.patch"; then
   grep -q CaptureDocumentPreview \
     "$build_dir/chromium/src/cef/include/cef_browser.h"
+  grep -q cef_cancel_document_preview \
+    "$build_dir/chromium/src/cef/libcef/browser/browser_host_base.cc"
+  grep -q DocumentPreviewCullRectScope \
+    "$build_dir/chromium/src/cef/patch/patches/blink_document_preview.patch"
 fi
 python3 "$build_dir/chromium/src/cef/tools/version_manager.py" -c --force-update
 (
@@ -82,6 +90,13 @@ dist="$build_dir/chromium/src/cef/binary_distrib"
 tarball=$(echo "$dist"/cef_binary_*_macosarm64_minimal.tar.bz2)
 test -f "$tarball"
 base=$(basename "$tarball" .tar.bz2)
+grep -q cef_capture_visible_viewport \
+  "$dist/$base/include/internal/cef_viewport_capture.h"
+nm "$dist/$base/Release/Chromium Embedded Framework.framework/Chromium Embedded Framework" > "$build_dir/cef_symbols.txt"
+grep -q ' _cef_capture_visible_viewport$' "$build_dir/cef_symbols.txt"
+grep -q ' _cef_capture_document_preview_bands$' "$build_dir/cef_symbols.txt"
+grep -q ' _cef_cancel_document_preview$' "$build_dir/cef_symbols.txt"
+rm -f "$build_dir/cef_symbols.txt"
 version=${base#cef_binary_}
 version=${version%_macosarm64_minimal}
 (

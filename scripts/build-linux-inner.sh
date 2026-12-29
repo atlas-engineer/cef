@@ -53,11 +53,19 @@ if ! patch -d /cef-build/chromium/src/cef -p1 --forward --batch \
   < /cef-repo/patches/floating-overlays.patch; then
   grep -q SetViewportCutout \
     /cef-build/chromium/src/cef/include/views/cef_panel.h
+  grep -q cef_viewport_capture.h \
+    /cef-build/chromium/src/cef/cef_paths2.gypi
+  grep -q cef_capture_visible_viewport \
+    /cef-build/chromium/src/cef/libcef/browser/views/browser_view_impl.cc
 fi
 if ! patch -d /cef-build/chromium/src/cef -p1 --forward --batch \
   < /cef-repo/patches/document-preview.patch; then
   grep -q CaptureDocumentPreview \
     /cef-build/chromium/src/cef/include/cef_browser.h
+  grep -q cef_cancel_document_preview \
+    /cef-build/chromium/src/cef/libcef/browser/browser_host_base.cc
+  grep -q DocumentPreviewCullRectScope \
+    /cef-build/chromium/src/cef/patch/patches/blink_document_preview.patch
 fi
 python3 /cef-build/chromium/src/cef/tools/version_manager.py -c --force-update
 (
@@ -99,4 +107,9 @@ grep -q 'SetCornerRadius' /cef-build/cef_symbols.txt
 grep -q 'SetBackgroundBlur' /cef-build/cef_symbols.txt
 grep -q 'SetSafeAreaInsets' /cef-build/cef_symbols.txt
 grep -q 'SetViewportCutout' /cef-build/cef_symbols.txt
+grep -q ' cef_capture_visible_viewport$' /cef-build/cef_symbols.txt
+grep -q ' cef_capture_document_preview_bands$' /cef-build/cef_symbols.txt
+grep -q ' cef_cancel_document_preview$' /cef-build/cef_symbols.txt
 rm -f /cef-build/cef_symbols.txt
+grep -q cef_capture_visible_viewport \
+  /cef-build/chromium/src/cef/binary_distrib/cef_binary_*_linux64_minimal/include/internal/cef_viewport_capture.h

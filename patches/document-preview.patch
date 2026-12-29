@@ -42,7 +42,7 @@ index 1831ac202..f1232849a 100644
 diff --git a/libcef/browser/browser_host_base.cc b/libcef/browser/browser_host_base.cc
 --- a/libcef/browser/browser_host_base.cc
 +++ b/libcef/browser/browser_host_base.cc
-@@ -4,11 +4,17 @@
+@@ -4,9 +4,17 @@
  
  #include "cef/libcef/browser/browser_host_base.h"
  
@@ -51,16 +51,16 @@ diff --git a/libcef/browser/browser_host_base.cc b/libcef/browser/browser_host_b
 +#include "third_party/blink/public/mojom/frame/frame.mojom.h"
 +
 +#include <map>
- #include <optional>
++#include <optional>
  #include <tuple>
- #include <vector>
++#include <vector>
  
  #include "base/logging.h"
 +#include "base/no_destructor.h"
  #include "cef/libcef/browser/browser_guest_util.h"
  #include "cef/libcef/browser/browser_info_manager.h"
  #include "cef/libcef/browser/browser_platform_delegate.h"
-@@ -978,6 +984,118 @@
+@@ -976,6 +984,175 @@ cef_runtime_style_t CefBrowserHostBase::GetRuntimeStyle() {
    return IsAlloyStyle() ? CEF_RUNTIME_STYLE_ALLOY : CEF_RUNTIME_STYLE_CHROME;
  }
  
@@ -176,22 +176,26 @@ diff --git a/libcef/browser/browser_host_base.cc b/libcef/browser/browser_host_b
 +
 +}  // namespace
 +
- void CefBrowserHostBase::CaptureDocumentPreview(
-     int max_width,
-     int max_height,
-@@ -994,31 +1112,45 @@
-                                  user));
-     return;
-   }
++void CefBrowserHostBase::CaptureDocumentPreview(
++    int max_width,
++    int max_height,
++    int quality,
++    CefDocumentPreviewCallback callback,
++    void* user) {
++  if (!callback) {
++    return;
++  }
++  if (!CEF_CURRENTLY_ON_UIT()) {
++    CEF_POST_TASK(CEF_UIT,
++                  base::BindOnce(&CefBrowserHostBase::CaptureDocumentPreview,
++                                 this, max_width, max_height, quality, callback,
++                                 user));
++    return;
++  }
 +  StartDocumentPreview(this, max_width, max_height, quality, nullptr, nullptr,
 +                       callback, user);
 +}
- 
--  auto* web_contents = GetWebContents();
--  content::RenderFrameHostImpl* frame = nullptr;
--  if (web_contents) {
--    frame = static_cast<content::RenderFrameHostImpl*>(
--        web_contents->GetPrimaryMainFrame());
++
 +extern "C" CEF_EXPORT void cef_capture_document_preview_bands(
 +    int browser_id,
 +    int max_width,
@@ -203,10 +207,7 @@ diff --git a/libcef/browser/browser_host_base.cc b/libcef/browser/browser_host_b
 +    void* user) {
 +  if (!callback) {
 +    return;
-   }
--  blink::mojom::LocalMainFrame* main =
--      frame ? frame->GetAssociatedLocalMainFrame() : nullptr;
--  if (!main) {
++  }
 +  if (!CEF_CURRENTLY_ON_UIT()) {
 +    CEF_POST_TASK(CEF_UIT,
 +                  base::BindOnce(&cef_capture_document_preview_bands, browser_id,
@@ -216,21 +217,9 @@ diff --git a/libcef/browser/browser_host_base.cc b/libcef/browser/browser_host_b
 +  }
 +  auto browser = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
 +  if (!browser) {
-     callback(nullptr, 0, user);
-     return;
-   }
--  main->CaptureDocumentPreview(
--      max_width, max_height, quality,
--      base::BindOnce(
--          [](CefDocumentPreviewCallback callback, void* user,
--             const std::optional<std::vector<uint8_t>>& jpeg) {
--            if (!jpeg || jpeg->empty()) {
--              callback(nullptr, 0, user);
--              return;
--            }
--            callback(jpeg->data(), jpeg->size(), user);
--          },
--          callback, user));
++    callback(nullptr, 0, user);
++    return;
++  }
 +  StartDocumentPreview(browser.get(), max_width, max_height, quality, band,
 +                       band_user, callback, user);
 +}
@@ -242,9 +231,11 @@ diff --git a/libcef/browser/browser_host_base.cc b/libcef/browser/browser_host_b
 +    return;
 +  }
 +  DocumentPreviewBands::CancelFor(browser_id);
- }
- 
++}
++
  void CefBrowserHostBase::SetAxViewportCollapse(bool enabled) {
+   if (!CEF_CURRENTLY_ON_UIT()) {
+     CEF_POST_TASK(CEF_UIT,
 diff --git a/libcef/browser/browser_host_base.h b/libcef/browser/browser_host_base.h
 index f984a1542..18b3ee15a 100644
 --- a/libcef/browser/browser_host_base.h
