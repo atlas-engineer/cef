@@ -13,7 +13,8 @@ The default build is CEF 150.0.22 (`c1a097e`), the commit Nyxt compiles against.
 insets as WebP, without resizing the view.
 `patches/document-preview.patch` adds `CefBrowserHost::CaptureDocumentPreview`,
 which paints a whole-document lossy WebP without resizing the live view.
-Each painted strip can be delivered before that WebP is finished.
+Each painted strip can be delivered before that WebP is finished, and
+`cef_cancel_document_preview` stops a capture that is no longer needed.
 
 Build the same archive on this machine with `scripts/build-linux.sh`. It runs
 the workflow steps in an Ubuntu 24.04 container and publishes the release.
